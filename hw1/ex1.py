@@ -126,52 +126,19 @@ class StaticState:  # avoid copy and hash
 #         return max_swing
 
 
-class State:
-
-    def __init__(self,
-        global_state: StaticState,
-        turn: int,
-        location: tuple[int, int],
-        web_fluid,
-        web_cache_active_cooldowns: tuple[tuple[tuple, int]] | tuple,
-        # cooldown left ((location, turns left, I use tuple for hashing and assume not many active,
-        # but might be a bottleneck
-        finished: bool,  # to make sure that ("finish",) was an action
-    ):
-        self.global_state = global_state
-        self.turn = turn % self.global_state.villains_lcm
-        self.location = tuple(location)
-        self.web_fluid = web_fluid
-        self.web_cache_active_cooldowns = web_cache_active_cooldowns
-        self.finished = finished
-
-    def villains_locations(self) -> dict[tuple[int, int], int]:
-        return self.global_state.villains_at(self.turn)
-
-    def __eq__(self, other):
-        if not isinstance(other, State):
-            return NotImplemented
-        return (
-            self.turn == other.turn and
-            self.location == other.location and
-            self.web_fluid == other.web_fluid and
-            self.web_cache_active_cooldowns == other.web_cache_active_cooldowns and
-            self.finished == other.finished
-        )
-
-    def __hash__(self):
-        return hash((
-            self.turn,
-            self.location,
-            self.web_fluid,
-            self.web_cache_active_cooldowns,
-            self.finished,
-        ))
-
-
 class SpiderManProblem(search.Problem):
     """This class implements the Spider-Man web-swinging problem according to the
-    problem description file."""
+    problem description file.
+
+    State is a plain tuple:
+        (turn, location, web_fluid, cooldowns, finished)
+    where:
+        turn: int in [0, villains_lcm - 1]
+        location: (row, col)
+        web_fluid: int
+        cooldowns: sorted tuple of ((row, col), turns_left) for active caches
+        finished: bool
+    """
 
     def __init__(self, initial):
         """`initial` is the input dictionary described in the assignment.
@@ -179,7 +146,7 @@ class SpiderManProblem(search.Problem):
         parent constructor, and store any static information (map, villain
         paths, caches, ...) on self."""
         spiderman = initial["spiderman"]
-        global_state = StaticState(
+        self.gs = StaticState(
             max_web_fluid=spiderman["max_web_fluid"],
             swing_range=spiderman["swing_range"],
             heights=initial["heights"],
@@ -188,13 +155,12 @@ class SpiderManProblem(search.Problem):
             villain_damage=spiderman["villain_damage"],
             villains=initial["villains"],
         )
-        initial_state = State(
-            global_state=global_state,
-            turn=0,
-            location=tuple(spiderman["starting_location"]),
-            web_fluid=spiderman["starting_web_fluid"],
-            web_cache_active_cooldowns=(),
-            finished=False,
+        initial_state = (
+            0,
+            tuple(spiderman["starting_location"]),
+            spiderman["starting_web_fluid"],
+            (),
+            False,
         )
         search.Problem.__init__(self, initial_state)
 
@@ -204,38 +170,32 @@ class SpiderManProblem(search.Problem):
 
     def result(self, state, action):
         """Return the state that results from executing the given action in the given state."""
-        gs = state.global_state
+        gs = self.gs
+        turn, location, web_fluid, active_cds, _ = state
         op = action[0]
+        next_turn = (turn + 1) % gs.villains_lcm
 
         if op == "finish":
-            return State(
-                global_state=gs,
-                turn=state.turn + 1,
-                location=state.location,
-                web_fluid=state.web_fluid,
-                web_cache_active_cooldowns=state.web_cache_active_cooldowns,
-                finished=True,
-            )
+            return (next_turn, location, web_fluid, active_cds, True)
 
-        active_cds = state.web_cache_active_cooldowns
         next_cds = [(loc, rem - 1) for loc, rem in active_cds if rem > 1]
 
         if op == "swing":
             dest_r, dest_c = action[1]
-            src_r, src_c = state.location
+            src_r, src_c = location
             next_loc = (dest_r, dest_c)
             cost = abs(dest_r - src_r) + abs(dest_c - src_c)
             climb = gs.heights[dest_r][dest_c] - gs.heights[src_r][src_c]
             if climb > 0:
                 cost += climb
-            fluid = state.web_fluid - cost
+            fluid = web_fluid - cost
         elif op == "wait":
-            next_loc = state.location
-            fluid = state.web_fluid
+            next_loc = location
+            fluid = web_fluid
         elif op == "refill":
-            next_loc = state.location
+            next_loc = location
             cache = gs.web_caches[next_loc]
-            fluid = min(state.web_fluid + cache["refill_amount"], gs.max_web_fluid)
+            fluid = min(web_fluid + cache["refill_amount"], gs.max_web_fluid)
             cd = cache["cooldown"]
             if cd > 0:
                 next_cds.append((next_loc, cd))
@@ -243,25 +203,16 @@ class SpiderManProblem(search.Problem):
         else:
             raise ValueError(f"Unknown action: {action!r}")
 
-        next_turn = state.turn + 1
-
         if gs.villains_paths:
             villain_count = gs.villains_at(next_turn).get(next_loc, 0)
             if villain_count:
                 fluid -= villain_count * gs.villain_damage
 
-        return State(
-            global_state=gs,
-            turn=next_turn,
-            location=next_loc,
-            web_fluid=fluid,
-            web_cache_active_cooldowns=tuple(next_cds),
-            finished=False,
-        )
+        return (next_turn, next_loc, fluid, tuple(next_cds), False)
 
     def goal_test(self, state):
         """Return True if the state is a goal state."""
-        return state.finished
+        return state[4]
 
     def h(self, node):
         """
