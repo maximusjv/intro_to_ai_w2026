@@ -1,3 +1,4 @@
+import heapq
 import math
 
 import search
@@ -276,4 +277,35 @@ def create_spiderman_problem(game):
 
 def astar_search(problem, heuristic):
     """Return the goal node if found, None otherwise."""
-    raise NotImplementedError
+    root = search.Node(problem.initial)
+    if problem.goal_test(root.state):
+        return root
+
+    root_h = heuristic(root)
+    if root_h == math.inf:
+        return None
+
+    counter = 0 # for tie breaking
+    frontier = [(root.path_cost + root_h, root_h, counter, root)]
+    best_g = {root.state: root.path_cost}
+
+    while frontier:
+        _, _, _, node = heapq.heappop(frontier)
+        if node.path_cost > best_g[node.state]:
+            continue
+        if problem.goal_test(node.state):
+            return node
+
+        for action in problem.actions(node.state):
+            child = node.child_node(problem, action)
+            child_state = child.state
+            child_g = child.path_cost
+            if child_g < best_g.get(child_state, math.inf):
+                child_h = heuristic(child)
+                if child_h == math.inf:
+                    continue
+                best_g[child_state] = child_g
+                counter += 1
+                heapq.heappush(frontier, (child_g + child_h, child_h, counter, child))
+
+    return None
